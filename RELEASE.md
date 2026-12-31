@@ -1,23 +1,20 @@
-First public preview of **SK UI Rework** for the **Heltec Mesh Node T1 (nRF52840)**, based on Meshtastic 2.8.3.
+**Heltec Mesh Node T1 (nRF52840) only.** This community preview is based on Meshtastic 2.8.3. The device reports `2.8.3.7354a81`.
 
-### What’s included
+**[Try the virtual T1 and web flasher](https://davecuylercruz.com/t1rework/)** · [Installation and recovery](https://github.com/SkorpioX22/sk-ui-rework-t1#install-or-roll-back) · [Firmware source](https://github.com/SkorpioX22/sk-ui-rework-t1/tree/firmware/7354a81)
 
-- A two-button dashboard and seven apps: Messages, Mesh, Navigation, Trip, Sensors, Utilities, and Settings.
-- Magnetic compass, GNSS position, saved waypoints, direct return guidance, a trip recorder, breadcrumbs, and USB GPX export.
-- Opt-in motion estimates, stopwatch, countdown, sun times, GNSS clock, and coordinate tools.
-- Four startup palettes and an interactive virtual T1 in the [web flasher](https://davecuylercruz.com/t1rework/).
-- Navigation fixes for Back, gyroscope and calibration menus; clipped display updates for the T1 screen.
+### What's new
+
+- A mountain outline transforms into the SK monogram during startup. The launcher, menu highlight, Back gesture and message banner use shorter transitions. A progress line shows when a hold is about to register.
+- Choose from 14 palettes, including Glacier, Forest, Amber, Tactical, Ocean, Lavender, Solar, Monochrome, Sakura and Phosphor. Theme, button layout and reduced-motion preferences survive reboot.
+- Open **Settings → Diagnostics** for sensor readings, GNSS and compass status, heap space and launcher timing. Motion monitoring still starts off.
+- The dashboard clips changed regions, converts them to RGB565 and sends each strip using SPI1 EasyDMA. The LoRa bus mapping is unchanged. [See how the display driver works](https://github.com/SkorpioX22/sk-ui-rework-t1/blob/main/DISPLAY.md).
 
 ### Install
 
-Back up your device, then use the [web flasher](https://davecuylercruz.com/t1rework/) or download one theme’s application UF2 below. Follow the [README](https://github.com/SkorpioX22/sk-ui-rework-t1#install-or-roll-back) for bootloader checks and stock recovery. The four images have the same features and differ only in startup palette.
+Back up settings, channels and keys first. Use the web flasher or download **one** `.uf2` matching your preferred startup theme. Confirm `Board-ID: mesh-node-t1` and `SoftDevice: S140 6.1.1` in `INFO_UF2.TXT` before copying. Keep USB connected until restart. [Original preview for rollback](https://github.com/SkorpioX22/sk-ui-rework-t1/releases/tag/v0.1.0-preview.1).
 
-`SHA256SUMS.txt` covers the firmware and corresponding GPLv3 source archive. The release hub’s automatic Source code downloads contain the README and artwork; for the firmware, download **`source-c8d25ad.zip`** or check out the **`firmware/c8d25ad`** branch.
+`SHA256SUMS.txt` covers all 14 UF2s and `source-7354a81.zip`. Use that ZIP for the firmware, pinned submodules and packaging script. GitHub's automatic source archives contain the release hub.
 
-### Preview testing
+### Validation
 
-Night Red booted on the bench T1 and retained its identity, channels, and settings. Several menu returns were verified on-device. Outdoor GNSS, physical motion readings, full phone/mesh regression, and a fresh hardware GPX transfer remain unverified. Please DM **`olcreeps` on Discord** with issues or suggestions, particularly actions that unexpectedly open stock Meshtastic UI.
-
-### Heltec news showcase
-
-Download **`sk-ui-rework-press-kit.zip`** for four 2400 × 1350 images, captions, a short news blurb, and credit information. Display content is illustrated from the launch artwork.
+The Phosphor image booted on a T1 and preserved identity, channels and configuration. One launcher move registered five updates over 127 ms, about 31 FPS. Twenty focused host tests passed. All 14 browser writes were tested with simulated drives. Physical browser flashing, panel tearing, outdoor navigation, live IMU behavior, GPX transfer, full native tests and phone and mesh regression checks remain open.
