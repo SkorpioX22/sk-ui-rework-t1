@@ -363,6 +363,10 @@ void InputBroker::Init()
     backConfig.singlePress = INPUT_BROKER_ALT_PRESS;
     backConfig.longPress = INPUT_BROKER_ALT_LONG;
     backConfig.longPressTime = 500;
+#ifdef HELTEC_MESH_NODE_T1
+    backConfig.onPress = T1Dashboard::press;
+    backConfig.onRelease = T1Dashboard::release;
+#endif
     BackButtonThread->initButton(backConfig);
 #endif
 
@@ -419,6 +423,10 @@ void InputBroker::Init()
             userConfig.singlePress = INPUT_BROKER_USER_PRESS;
             userConfig.longPress = INPUT_BROKER_SELECT;
             userConfig.longPressTime = 500;
+#ifdef HELTEC_MESH_NODE_T1
+            userConfig.onPress = T1Dashboard::press;
+            userConfig.onRelease = T1Dashboard::release;
+#endif
             userConfig.longLongPress = INPUT_BROKER_SHUTDOWN;
             UserButtonThread->initButton(userConfig);
         } else

@@ -5,6 +5,8 @@
 
 namespace FieldMotion
 {
+inline float axes[6]{};
+inline uint32_t axesAt = 0;
 enum class Activity : uint8_t { Stationary, Walking, Movement, Handling };
 
 class Estimator

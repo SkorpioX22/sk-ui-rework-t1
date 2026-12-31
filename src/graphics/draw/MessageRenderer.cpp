@@ -1,6 +1,9 @@
 #include "configuration.h"
 #if HAS_SCREEN
 #include "MessageRenderer.h"
+#ifdef HELTEC_MESH_NODE_T1
+#include "T1Dashboard.h"
+#endif
 
 // Core includes
 #include "Channels.h"
@@ -1244,8 +1247,14 @@ void handleNewMessage(OLEDDisplay *display, const StoredMessage &sm, const mesht
         // is still stored, its thread still selected below, and the unread indicator set, so nothing
         // is lost -- the user just sees it once they're done. (isInteractionBusy() subsumes the
         // modal-module check this guard used to make.)
-        if (!screen->isInteractionBusy() && !menuShowing && !suppressBanner)
-            screen->showSimpleBanner(banner, inThread ? 1000 : 3000);
+        if (!screen->isInteractionBusy() && !menuShowing && !suppressBanner) {
+#ifdef HELTEC_MESH_NODE_T1
+            if (!isAlert && screen->onDashboard() && !screen->isOverlayBannerShowing())
+                T1Dashboard::notifyMessage();
+            else
+#endif
+                screen->showSimpleBanner(banner, inThread ? 1000 : 3000);
+        }
     }
 
     // Always focus into the correct conversation thread when a message with real text arrives

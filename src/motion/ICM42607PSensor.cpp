@@ -169,6 +169,11 @@ int32_t ICM42607PSensor::runOnce()
             }
         }
         FieldMotion::setGyroReady(validGyro);
+        for (unsigned i = 0; i < 3; i++) {
+            FieldMotion::axes[i] = event.accel[i] * ACCEL_SCALE;
+            FieldMotion::axes[i + 3] = validGyro ? event.gyro[i] * GYRO_SCALE : 0;
+        }
+        FieldMotion::axesAt = Time::getMillis();
         FieldMotion::sample(ax * ACCEL_SCALE, -ay * ACCEL_SCALE, -az * ACCEL_SCALE, validGyro ? sqrtf(squaredRate) : 0.0f);
     }
 #endif

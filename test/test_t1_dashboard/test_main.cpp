@@ -1,5 +1,6 @@
-// T1Pages.h keeps the launcher's cursor stable and bounds the SPI transfer window.
-// Guard against wrapping to an invalid app, losing the parent selection, and leaving erased edge pixels on the TFT.
+// T1Pages.h keeps the launcher's cursor stable and bounds the SPI transfer
+// window. Guard against wrapping to an invalid app, losing the parent
+// selection, and leaving erased edge pixels on the TFT.
 #include "graphics/draw/T1Colors.h"
 #include "graphics/draw/T1Pages.h"
 #include <unity.h>
@@ -77,12 +78,62 @@ void test_daylight_tiles_and_color_only_refresh()
     }
 }
 
+void test_v2_palettes_and_transition_repaint()
+{
+    using namespace T1Dashboard;
+    TEST_ASSERT_EQUAL(14, sizeof(themes) / sizeof(themes[0]));
+    Paint base, moving, boot;
+    moving.shift = -12;
+    boot.splash = true;
+    for (auto &theme : themes) {
+        TEST_ASSERT_TRUE(theme.accent != theme.background);
+        TEST_ASSERT_EQUAL(theme.accent, boot.pixel(theme, 45, 24, true));
+        TEST_ASSERT_EQUAL(theme.background, boot.pixel(theme, 45, 24, false));
+    }
+    for (unsigned y = 0; y < 80; y += 8) {
+        TEST_ASSERT_EQUAL(y >= 8 && y < 68, base.changed(moving, y));
+        TEST_ASSERT_TRUE(base.changed(boot, y));
+    }
+}
+
+void test_t1_bulk_windows()
+{
+    using namespace T1Dashboard;
+    Paint a, b;
+    uint8_t old[160]{}, next[160]{};
+    auto window = [&](unsigned y) { return a.window(b, y, next, old, false); };
+    TEST_ASSERT_EQUAL(0, window(0).width);
+    next[159] = 128;
+    auto edge = window(72);
+    TEST_ASSERT_EQUAL(159, edge.x);
+    TEST_ASSERT_EQUAL(79, edge.y);
+    TEST_ASSERT_EQUAL(1, edge.width);
+    TEST_ASSERT_EQUAL(1, edge.height);
+    next[159] = 0;
+    a.shift = 12;
+    unsigned pixels = 0;
+    for (unsigned y = 0; y < 80; y += 8) {
+        auto w = window(y);
+        pixels += w.width * w.height;
+    }
+    TEST_ASSERT_EQUAL(160 * 56, pixels);
+    a.shift = 0;
+    b.selection = 25;
+    a.selection = 39;
+    TEST_ASSERT_EQUAL(25, window(24).y);
+    TEST_ASSERT_EQUAL(4, window(48).height);
+    TEST_ASSERT_EQUAL(0, window(56).width);
+    TEST_ASSERT_EQUAL(160, a.window(b, 0, next, old, true).width);
+}
+
 static int runDashboardTests()
 {
     UNITY_BEGIN();
     RUN_TEST(test_back_restores_launcher_selection);
     RUN_TEST(test_dirty_window_handles_erasure_and_both_edges);
     RUN_TEST(test_daylight_tiles_and_color_only_refresh);
+    RUN_TEST(test_v2_palettes_and_transition_repaint);
+    RUN_TEST(test_t1_bulk_windows);
     return UNITY_END();
 }
 #ifdef ARCH_PORTDUINO

@@ -26,7 +26,8 @@ enum class Page : uint8_t {
     Timer,
     Display,
     Power,
-    System
+    System,
+    Diagnostics
 };
 struct Cursor {
     Page page = Page::Home;

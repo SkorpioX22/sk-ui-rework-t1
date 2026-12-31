@@ -1650,22 +1650,37 @@ void TFTDisplay::display(bool fromBlank)
         const auto paint = T1Dashboard::paint();
         const auto &theme = T1Dashboard::themes[style - 1];
         const bool full = fromBlank || previousStyle != style;
+        unsigned transferUs = 0;
+        bool writing = false;
         for (unsigned row = 0; row < 80; row += 8) {
             const unsigned base = row / 8 * 160;
-            const auto [left, end] = full || paint.changed(previousPaint, row)
-                                         ? T1Dashboard::Span{0, 160}
-                                         : T1Dashboard::changes(buffer + base, buffer_back + base, 160);
-            if (left == end)
+            const auto w = paint.window(previousPaint, row, buffer + base, buffer_back + base, full);
+            if (!w.width)
                 continue;
             auto *out = repaintChunkBuffer;
-            for (unsigned bit = 0; bit < 8; ++bit) {
-                for (unsigned col = left; col < end; ++col) {
-                    const uint16_t color = paint.pixel(theme, col, row + bit, buffer[base + col] & (1u << bit));
+            for (unsigned line = w.y; line < w.y + w.height; ++line) {
+                const int shift = line >= 12 && line < 68 ? paint.shift : 0;
+                for (unsigned col = w.x; col < w.x + w.width; ++col) {
+                    const int src = int(col) - shift;
+                    const uint16_t color = src < 0 || src >= 160
+                                               ? theme.background
+                                               : paint.pixel(theme, src, line, buffer[base + src] & (1u << (line - row)));
                     *out++ = (color >> 8) | (color << 8);
                 }
             }
-            tft->pushImage(left, row, end - left, 8, repaintChunkBuffer);
+            const uint32_t start = micros();
+            if (!writing) {
+                tft->startWrite();
+                writing = true;
+            }
+            tft->setAddrWindow(w.x, w.y, w.width, w.height);
+            // SPI1's blocking EasyDMA transfer consumes the wire-order strip before we reuse it.
+            TFT_SPI_PORT.transfer(repaintChunkBuffer, nullptr, w.width * w.height * sizeof(uint16_t));
+            transferUs += micros() - start;
         }
+        if (writing)
+            tft->endWrite();
+        T1Dashboard::transferred(transferUs);
         memcpy(buffer_back, buffer, displayBufferSize);
         previousStyle = style;
         previousPaint = paint;

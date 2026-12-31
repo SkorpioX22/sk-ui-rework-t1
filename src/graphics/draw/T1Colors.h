@@ -15,27 +15,83 @@ constexpr Colors themes[] = {
     {0, rgb565(0xf4f5f6), rgb565(0xabebd6), rgb565(0xffc58b), rgb565(0xa2a7af), 0},
     {rgb565(0x081827), rgb565(0xf2f7f6), rgb565(0x67f1d3), rgb565(0xffad59), rgb565(0xa7bdcc), rgb565(0x19354a)},
     {rgb565(0xf4f8ed), rgb565(0x112436), rgb565(0x005958), rgb565(0xa0360b), rgb565(0x384d58), rgb565(0xd4e6e6)},
-    {rgb565(0x140607), rgb565(0xffb18c), rgb565(0xff7150), rgb565(0xffd49e), rgb565(0xed826b), rgb565(0x40161b)}};
+    {rgb565(0x140607), rgb565(0xffb18c), rgb565(0xff7150), rgb565(0xffd49e), rgb565(0xed826b), rgb565(0x40161b)},
+    {rgb565(0x071925), rgb565(0xeafaff), rgb565(0x8adfff), rgb565(0xffbd77), rgb565(0x91b9cf), rgb565(0x14334a)},
+    {rgb565(0x0c1b12), rgb565(0xf0faeb), rgb565(0x9ce899), rgb565(0xffb764), rgb565(0xa2c6a8), rgb565(0x203c2b)},
+    {rgb565(0x170f03), rgb565(0xffe3ae), rgb565(0xffb52e), rgb565(0xff9365), rgb565(0xe6ae65), rgb565(0x3b2707)},
+    {rgb565(0x171b12), rgb565(0xe8ebdc), rgb565(0xc8d49a), rgb565(0xffad6e), rgb565(0xbac49d), rgb565(0x303728)},
+    {rgb565(0x031426), rgb565(0xe2f8ff), rgb565(0x00d9ff), rgb565(0xffad66), rgb565(0x83c2dc), rgb565(0x073348)},
+    {rgb565(0x171125), rgb565(0xf4ecff), rgb565(0xc5a3ff), rgb565(0xffb379), rgb565(0xbda6dc), rgb565(0x352749)},
+    {rgb565(0x201006), rgb565(0xffead3), rgb565(0xff914d), rgb565(0xffd56c), rgb565(0xe4ab87), rgb565(0x46210c)},
+    {rgb565(0x000000), rgb565(0xffffff), rgb565(0xffffff), rgb565(0xffffff), rgb565(0xcccccc), rgb565(0x242424)},
+    {rgb565(0x241018), rgb565(0xffedf2), rgb565(0xff9fbe), rgb565(0xffd18b), rgb565(0xe6adc1), rgb565(0x492235)},
+    {rgb565(0x001407), rgb565(0xc2ffcf), rgb565(0x39ff72), rgb565(0xf1ff78), rgb565(0x74ca91), rgb565(0x00341a)}};
 
 struct Paint {
     bool launcher = false;
     bool noFix = false;
     bool lowBattery = false;
     unsigned selection = 0;
+    int shift = 0;
+    bool splash = false;
 
-    // A background can change even if the monochrome glyphs on that strip did not.
+    bool rowChanged(const Paint &old, unsigned y) const
+    {
+        if (splash != old.splash)
+            return true;
+        if (y < 12)
+            return noFix != old.noFix || lowBattery != old.lowBattery;
+        if (y >= 68)
+            return false;
+        if (shift != old.shift || (launcher != old.launcher && y >= 15 && y < 47))
+            return true;
+        auto selected = [y](unsigned top) { return top && y >= top && y < top + 13; };
+        return selected(selection) != selected(old.selection) || (y < 25 && bool(selection) != bool(old.selection));
+    }
+
     bool changed(const Paint &old, unsigned row) const
     {
-        if (row < 12 && (noFix != old.noFix || lowBattery != old.lowBattery))
-            return true;
-        if (launcher != old.launcher && row < 47 && row + 8 > 15)
-            return true;
-        auto overlaps = [row](unsigned y) { return y && row < y + 13 && row + 8 > y; };
-        return selection != old.selection && (overlaps(selection) || overlaps(old.selection));
+        for (unsigned y = row; y < row + 8; ++y)
+            if (rowChanged(old, y))
+                return true;
+        return false;
+    }
+
+    struct Window {
+        unsigned x, y, width, height;
+    };
+    Window window(const Paint &old, unsigned row, const uint8_t *next, const uint8_t *last, bool full) const
+    {
+        if (full)
+            return {0, row, 160, 8};
+        unsigned left = 160, right = 0, bits = 0;
+        for (unsigned x = 0; x < 160; ++x) {
+            if (next[x] == last[x])
+                continue;
+            if (!bits)
+                left = x;
+            right = x + 1;
+            bits |= next[x] ^ last[x];
+        }
+        // Include color-only changes, and translate moving content without losing erased edges.
+        for (unsigned i = 0; i < 8; ++i) {
+            const unsigned y = row + i;
+            if (rowChanged(old, y) || (shift && y >= 12 && y < 68 && (bits & (1u << i)))) {
+                bits |= 1u << i;
+                left = 0;
+                right = 160;
+            }
+        }
+        if (!bits)
+            return {};
+        const unsigned top = __builtin_ctz(bits);
+        return {left, row + top, right - left, 32u - __builtin_clz(bits) - top};
     }
 
     uint16_t pixel(const Colors &c, unsigned x, unsigned y, bool on) const
     {
+        if (splash)
+            return on ? (y < 46 ? c.accent : c.ink) : c.background;
         if (y < 12) {
             if (x >= 146 && x < 156 && y >= 3 && y < 8)
                 return on ? (lowBattery ? c.warning : c.accent) : c.background;

@@ -3,17 +3,21 @@
 #include "MessageStore.h"
 #include "NodeDB.h"
 #include "PowerStatus.h"
+#include "SafeFile.h"
 #include "T1Colors.h"
 #include "T1Dashboard.h"
 #include "T1FieldMenu.h"
 #include "T1Pages.h"
 #include "UptimeClock.h"
+#include "concurrency/LockGuard.h"
 #include "gps/GeoCoord.h"
 #include "gps/RTC.h"
 #include "graphics/Screen.h"
 #include "graphics/SharedUIDisplay.h"
 #include "input/InputBroker.h"
 #include "main.h"
+#include "memGet.h"
+#include "mesh/Throttle.h"
 #include "modules/CannedMessageModule.h"
 #include "modules/field/FieldCountdown.h"
 #include "modules/field/FieldFix.h"
@@ -34,7 +38,61 @@ using Tool = T1FieldMenu::Tool;
 using State = FieldTrip::Recorder::State;
 History history;
 bool swapKeys = true;
-uint8_t style = 4; // Night red
+// The UF2 packager replaces only these two digits after validating the complete marker.
+const volatile char buildTheme[] = "SK2THEME:04:END";
+uint8_t style = 4;
+bool reduced = false, splash = false, held = false;
+uint64_t started = 0, heldAt = 0, noticeAt = 0;
+int delta = 0, slide = 0, oldRow = 0;
+float bearing = -1;
+unsigned rate = 0;
+unsigned durationMs = 100;
+bool pendingMotion = false;
+struct LauncherTiming {
+    uint32_t first = 0, last = 0, frames = 0, maxSpiUs = 0;
+    bool active = false;
+} timing;
+constexpr const char *prefs = "/prefs/skui.dat";
+uint8_t preset()
+{
+    return (buildTheme[9] - '0') * 10 + buildTheme[10] - '0';
+}
+void restore()
+{
+    static bool loaded = false;
+    if (loaded)
+        return;
+    loaded = true;
+    style = preset();
+    if (!style || style > std::size(themes))
+        style = 4;
+    concurrency::LockGuard guard(spiLock);
+    auto f = FSCom.open(prefs, FILE_O_READ);
+    if (!f)
+        return;
+    uint8_t data[5]{};
+    bool ok = f.size() == 5 && f.read(data, 5) == 5;
+    f.close();
+    if (ok && data[0] == 2 && data[2] && data[2] <= std::size(themes) && data[3] <= 3 &&
+        data[4] == (data[1] ^ data[2] ^ data[3] ^ 0xa5)) {
+        if (data[1] == preset())
+            style = data[2];
+        swapKeys = data[3] & 1;
+        reduced = data[3] & 2;
+    }
+}
+void persist()
+{
+    uint8_t data[] = {2, preset(), style, uint8_t(swapKeys | (reduced << 1)), 0};
+    data[4] = data[1] ^ data[2] ^ data[3] ^ 0xa5;
+    if (FieldStore::canWrite(prefs, sizeof(data))) {
+        SafeFile f(prefs, true);
+        if (f.write(data, sizeof(data)) == sizeof(data) && f.close())
+            return;
+        f.discard();
+    }
+    screen->showSimpleBanner("UI settings not saved", 2000);
+}
 Paint framePaint;
 FieldUtilities::Stopwatch watch;
 uint32_t nodeId = 0, replyTo = 0;
@@ -46,7 +104,7 @@ constexpr uint16_t ICONS[][9] = {{0, 511, 257, 381, 257, 369, 257, 479, 48}, {56
                                  {16, 56, 56, 124, 124, 254, 238, 387, 257}, {7, 5, 127, 128, 124, 2, 450, 382, 448},
                                  {16, 16, 40, 170, 427, 68, 68, 0, 511},     {16, 124, 130, 273, 285, 257, 130, 124, 0},
                                  {64, 511, 64, 4, 511, 4, 32, 511, 32}};
-constexpr const char *LABELS[][11] = {
+constexpr const char *LABELS[][13] = {
     {"Inbox", "New message", "Threads / channels"},
     {"Nodes", "Network", "Manage nodes"},
     {"Compass", "GPS", "Waypoints", "Save start", "Return to start", "Save waypoint", "Breadcrumbs", "Declination",
@@ -55,8 +113,10 @@ constexpr const char *LABELS[][11] = {
     {"Motion", "Monitor", "Gyroscope / threshold", "Calibration"},
     {"Stopwatch", "Countdown", "Sun times", "Coordinates", "GNSS clock"},
     {"Display", "Swap buttons", "Bluetooth", "GPS", "Radio", "Power", "System", "Meshtastic settings", "Classic screens",
-     "Field tools"}};
-constexpr const char *THEMES[] = {"Minimal dark", "Alpine", "Daylight", "Night red"};
+     "Field tools", "Reduce motion", "Diagnostics"}};
+constexpr const char *THEMES[] = {"Minimal dark", "Alpine", "Daylight", "Night red", "Glacier",    "Forest", "Amber",
+                                  "Tactical",     "Ocean",  "Lavender", "Solar",     "Monochrome", "Sakura", "Phosphor"};
+static_assert(std::size(THEMES) == std::size(themes));
 constexpr const char *WATCH[] = {"Start", "Lap", "Reset"};
 constexpr const char *TIMER[] = {"10 sec", "1 min", "5 min", "Custom"};
 constexpr uint32_t SECONDS[] = {10, 60, 300};
@@ -130,6 +190,8 @@ unsigned count(Page page)
         return n;
     }
     switch (page) {
+    case Page::Diagnostics:
+        return 6;
     case Page::Apps:
         return std::size(APPS);
     case Page::Inbox: {
@@ -321,6 +383,7 @@ void select(Page page, unsigned i)
             break;
         case 1:
             swapKeys = !swapKeys;
+            persist();
             break;
         case 2:
             screen->requestMenu(Menu::BluetoothToggleMenu);
@@ -343,13 +406,23 @@ void select(Page page, unsigned i)
         case 8:
             screen->showNextFrame();
             break;
+        case 10:
+            reduced = !reduced;
+            persist();
+            break;
+        case 11:
+            history.open(Page::Diagnostics);
+            break;
         case 9:
             T1FieldMenu::queueHome(false);
             break;
         }
         break;
     case Page::Display:
-        style = i + 1;
+        if (style != i + 1) {
+            style = i + 1;
+            persist();
+        }
         break;
     case Page::Power:
         screen->requestMenu(Menu::PowerMenu);
@@ -366,6 +439,84 @@ void select(Page page, unsigned i)
 }
 } // namespace
 
+void boot(OLEDDisplay *d, const char *region)
+{
+    restore();
+    splash = true;
+    framePaint = {};
+    framePaint.splash = true;
+    static const auto first = Time::getMillisMonotonic();
+    const int t = reduced ? 1400 : int(std::min<uint64_t>(1000, Time::getMillisMonotonic() - first)) * 3 / 2;
+    const int mix = std::clamp(t - 430, 0, 480);
+    constexpr uint8_t from[][2] = {{14, 40}, {34, 40},  {49, 24},  {55, 29},  {69, 10}, {80, 24},
+                                   {89, 34}, {101, 18}, {114, 30}, {123, 40}, {146, 40}};
+    constexpr int8_t to[][2] = {{75, 10}, {53, 10}, {53, 25}, {75, 25},  {75, 40}, {53, 40},
+                                {86, 10}, {86, 40}, {86, 25}, {107, 10}, {107, 40}};
+    int x[11], y[11];
+    d->setColor(WHITE);
+    for (int i = 0; i < 11; i++) {
+        x[i] = from[i][0] + (to[i][0] - from[i][0]) * mix / 480;
+        y[i] = from[i][1] + (to[i][1] - from[i][1]) * mix / 480;
+        if (!i || (i - 1) * 36 > t || (i == 6 && mix > 220))
+            continue;
+        const int prev = (i == 10 && mix > 220) ? 8 : i - 1;
+        const bool steep = (std::abs)(y[i] - y[prev]) > (std::abs)(x[i] - x[prev]);
+        for (int w = -1; w <= 1; w++) {
+            const int dx = steep ? w : 0, dy = steep ? 0 : w;
+            d->drawLine(x[prev] + dx, y[prev] + dy, x[i] + dx, y[i] + dy);
+        }
+    }
+    if (t >= 900)
+        center(d, 50, "SK UI REWORK 2.0");
+    if (t >= 1040) {
+        center(d, 63, "Meshtastic");
+        if (region)
+            right(d, 72, region);
+    }
+}
+void endBoot()
+{
+    splash = false;
+}
+void notifyMessage()
+{
+    noticeAt = Time::getMillisMonotonic();
+    screen->kick();
+}
+void press()
+{
+    held = true;
+    heldAt = Time::getMillisMonotonic();
+    if (screen && screen->onDashboard())
+        screen->kick();
+}
+void release()
+{
+    held = false;
+    if (screen && screen->onDashboard())
+        screen->kick();
+}
+bool animating()
+{
+    const auto now = Time::getMillisMonotonic();
+    return !reduced && (pendingMotion || (held && now - heldAt < 500) ||
+                        (noticeAt && (now - noticeAt < 100 || (now - noticeAt >= 1650 && now - noticeAt < 1800))));
+}
+
+void transferred(unsigned transferUs)
+{
+    if (!timing.active)
+        return;
+    if (transferUs) {
+        timing.last = micros();
+        if (!timing.frames++)
+            timing.first = timing.last;
+        timing.maxSpiUs = std::max<uint32_t>(timing.maxSpiUs, transferUs);
+    }
+    if (!pendingMotion)
+        timing.active = false;
+}
+
 Paint paint()
 {
     return framePaint;
@@ -376,36 +527,71 @@ bool swapped()
 }
 uint8_t palette()
 {
+    if (splash)
+        return style;
     return screen && screen->onDashboard() && !screen->isOverlayBannerShowing() ? style : 0;
 }
 bool live()
 {
     const auto p = history.current().page;
-    return p == Page::Compass || p == Page::Activity;
+    return p == Page::Compass || p == Page::Activity || p == Page::Diagnostics ||
+           (noticeAt && Time::getMillisMonotonic() - noticeAt < 1800);
 }
 bool input(int key)
 {
     const bool previous = key == INPUT_BROKER_ALT_PRESS || key == INPUT_BROKER_UP || key == INPUT_BROKER_LEFT;
     const bool next = key == INPUT_BROKER_USER_PRESS || key == INPUT_BROKER_DOWN || key == INPUT_BROKER_RIGHT;
     if (key == INPUT_BROKER_ALT_LONG || key == INPUT_BROKER_CANCEL || key == INPUT_BROKER_BACK) {
+        timing.active = false;
+        durationMs = 80;
+        pendingMotion = history.depth && !reduced;
         history.back();
+        started = Time::getMillisMonotonic();
+        slide = pendingMotion ? -12 : 0;
+        delta = 0;
+        bearing = -1;
         return true;
     }
     if (!previous && !next && key != INPUT_BROKER_SELECT)
         return false;
     auto &cursor = history.current();
+    timing.active = false;
+    pendingMotion = false;
+    durationMs = 100;
+    started = Time::getMillisMonotonic();
+    slide = 0;
+    delta = 0;
     if (cursor.page == Page::Home) {
+        slide = 12;
+        pendingMotion = !reduced;
         history.open(Page::Apps, previous ? 6 : 0);
         return true;
     }
     const auto n = count(cursor.page);
-    if (previous || next)
+    if (previous || next) {
+        oldRow = framePaint.selection;
+        delta = next ? 1 : -1;
+        durationMs = cursor.page == Page::Apps ? 120 : 90;
+        pendingMotion = !reduced && n > 1 &&
+                        (cursor.page == Page::Apps || isList(cursor.page) || cursor.page == Page::Display ||
+                         cursor.page == Page::Inbox || cursor.page == Page::Nodes);
+        if (cursor.page == Page::Apps && pendingMotion) {
+            timing = {};
+            timing.active = true;
+        }
         history.move(n, next);
-    else if (cursor.index < n)
+    } else if (cursor.index < n) {
+        auto depth = history.depth;
         select(cursor.page, cursor.index);
+        if (history.depth != depth) {
+            slide = 12;
+            pendingMotion = !reduced;
+            bearing = -1;
+        }
+    }
     return true;
 }
-void draw(OLEDDisplay *d)
+static void drawPage(OLEDDisplay *d)
 {
     const auto now = Time::getMillisMonotonic();
     auto &cursor = history.current();
@@ -423,7 +609,20 @@ void draw(OLEDDisplay *d)
     meshtastic_Position fix{};
     const bool locked = FieldNavigation::readFix(fix);
     const bool minimal = style == 1;
+    static uint64_t measured = 0;
+    static unsigned frames = 0;
+    ++frames;
+    if (now - measured >= 1000) {
+        rate = frames * 1000 / (now - measured);
+        frames = 0;
+        measured = now;
+    }
+    const int ms = durationMs;
+    const int rem = pendingMotion ? ms - int(std::min<uint64_t>(ms, now - started)) : 0;
+    pendingMotion = rem > 0;
+    auto ease = [rem, ms](int v) { return v * rem * rem / (ms * ms); };
     framePaint = {};
+    framePaint.shift = ease(slide);
     framePaint.launcher = !minimal && p == Page::Apps;
     framePaint.noFix = !locked;
     if (!minimal || p != Page::Home)
@@ -452,6 +651,8 @@ void draw(OLEDDisplay *d)
         right(d, 2, "--%");
     const char *action = "Select";
     const char *back = "Back";
+    if (held && !reduced && now - heldAt >= 100 && now - heldAt < 500)
+        d->drawHorizontalLine(0, 79, (now - heldAt - 100) * 160 / 400);
     if (p == Page::Home) {
         center(d, 20, clock, 4);
         snprintf(s, sizeof(s), "%u online / %s", unsigned(nodeDB->getNumOnlineMeshNodes()),
@@ -468,9 +669,11 @@ void draw(OLEDDisplay *d)
         return;
     }
     if (p == Page::Apps) {
-        for (int offset = -1; offset <= 1; ++offset) {
+        for (int offset = -2; offset <= 2; ++offset) {
             const int k = (int(i) + offset + 7) % 7;
-            const int mid = 80 + offset * 47;
+            const int mid = 80 + offset * 47 + ease(delta * 47);
+            if (mid < -12 || mid > 171)
+                continue;
             for (int r = 0; r < 9; r++)
                 for (int c = 0; c < 9; c++)
                     if (ICONS[k][r] & (256 >> c))
@@ -495,6 +698,8 @@ void draw(OLEDDisplay *d)
             snprintf(s, sizeof(s), "%u/%u", i + 1, n);
             right(d, 15, s);
             const unsigned first = n <= 3 || !i ? 0 : std::min(i - 1, n - 3);
+            // Slide the content when the cursor stays centered during scrolling.
+            const int scroll = oldRow == 39 && i == first + 1 ? ease(delta * 14) : 0;
             for (unsigned j = first; j < std::min(first + 3, n); j++) {
                 const char *label = "";
                 if (p == Page::Display) {
@@ -521,6 +726,8 @@ void draw(OLEDDisplay *d)
                         label = t.status() == State::Paused ? "Resume" : "Pause";
                     if (p == Page::Sensors && j == 1)
                         label = FieldMotion::enabled() ? "Monitor: on" : "Monitor: off";
+                    if (p == Page::Settings && j == 10)
+                        label = reduced ? "Reduce motion: on" : "Reduce motion: off";
                     if (p == Page::Settings && j == 1)
                         label = swapKeys ? "Swap buttons: on" : "Swap buttons: off";
                     if (p == Page::Settings && j == 2)
@@ -528,11 +735,12 @@ void draw(OLEDDisplay *d)
                 }
                 const int y = 28 + 14 * (j - first);
                 if (i == j && !minimal) {
-                    framePaint.selection = y - 3;
+                    framePaint.selection = y - 3 + (delta && oldRow ? ease(oldRow - y + 3) : 0);
                     right(d, y, ">");
                 } else if (i == j)
                     text(d, 3, y, ">");
-                text(d, minimal ? 14 : 5, y, label);
+                if (y + scroll >= 25 && y + scroll <= 60)
+                    text(d, minimal ? 14 : 5, y + scroll, label);
             }
         }
     } else
@@ -591,7 +799,13 @@ void draw(OLEDDisplay *d)
             }
             const int dec = FieldStore::settings().declination;
             const bool corrected = dec != FieldStore::DECLINATION_UNSET;
-            const int h = (int(screen->getHeading() + 0.5f) + 360 + (corrected ? dec : 0)) % 360;
+            int h = (int(screen->getHeading() + 0.5f) + 360 + (corrected ? dec : 0)) % 360;
+            if (bearing < 0 || reduced)
+                bearing = h;
+            else
+                bearing += 0.45f * (fmodf(h - bearing + 540, 360) - 180);
+            bearing = fmodf(bearing + 360, 360);
+            h = int(bearing + 0.5f) % 360;
             for (int a = 0; a < 360; a += 10) {
                 const float angle = (a - h) * 0.01745329252f;
                 const float dx = sinf(angle), dy = -cosf(angle);
@@ -668,9 +882,61 @@ void draw(OLEDDisplay *d)
             }
             action = "Options";
             break;
+        case Page::Diagnostics: {
+            const bool fresh =
+                FieldMotion::enabled() && FieldMotion::axesAt && Throttle::isWithinTimespanMs(FieldMotion::axesAt, 500);
+            action = "Tap to cycle";
+            if (i < 2) {
+                center(d, 15, i ? "Gyro XYZ / deg/s" : "Accel XYZ / G");
+                if (!fresh || (i && !FieldMotion::gyroReady()))
+                    center(d, 36, FieldMotion::enabled() ? "No live sample" : "Enable Sensors Monitor");
+                else
+                    for (int axis = 0; axis < 3; axis++) {
+                        snprintf(s, sizeof(s), "%c  %.3f", 'X' + axis, FieldMotion::axes[axis + i * 3]);
+                        text(d, 36, 29 + axis * 12, s);
+                    }
+            } else if (i == 2) {
+                center(d, 15, "GNSS and compass");
+                snprintf(s, sizeof(s), "%u sat / %s", gpsStatus ? unsigned(gpsStatus->getNumSatellites()) : 0,
+                         locked ? "Fresh fix" : "No fix");
+                center(d, 29, s);
+                center(d, 42, screen->hasHeading() ? "Heading ready" : "Heading unavailable");
+                center(d, 55,
+                       screen->getEndCalibration() && !Throttle::deadlinePassed(screen->getEndCalibration())
+                           ? "Calibrating"
+                           : "Calibration idle");
+            } else if (i == 3) {
+                center(d, 15, "SK UI 2.0");
+                center(d, 28, optstr(APP_VERSION));
+                snprintf(s, sizeof(s), "Free heap %lu B", (unsigned long)memGet.getFreeHeap());
+                center(d, 41, s);
+                snprintf(s, sizeof(s), "%u dashboard FPS", rate);
+                center(d, 54, s);
+            } else if (i == 4) {
+                center(d, 15, "Sensor self-test");
+                center(d, 28, locked ? "GPS fix OK" : "GPS fix pending");
+                center(d, 41, screen->hasHeading() ? "Compass OK" : "Compass pending");
+                center(d, 54,
+                       !FieldMotion::enabled()    ? "IMU disabled"
+                       : !fresh                   ? "IMU pending"
+                       : FieldMotion::gyroReady() ? "Accel and gyro OK"
+                                                  : "Accel OK / gyro pending");
+            } else {
+                center(d, 15, "Last launcher move");
+                const auto span = timing.last - timing.first;
+                snprintf(s, sizeof(s), "%u frames / %u ms", unsigned(timing.frames), unsigned(span / 1000));
+                center(d, 28, s);
+                snprintf(s, sizeof(s), "%u FPS", span ? unsigned((timing.frames - 1) * 1000000 / span) : 0);
+                center(d, 41, s);
+                snprintf(s, sizeof(s), "Peak SPI %u us", unsigned(timing.maxSpiUs));
+                center(d, 54, s);
+            }
+            break;
+        }
+
         case Page::System:
             center(d, 16, "Mesh Node T1");
-            center(d, 32, "Field", 2);
+            center(d, 32, "SK UI 2.0", 2);
             center(d, 54, optstr(APP_VERSION));
             action = "Options";
             break;
@@ -679,6 +945,18 @@ void draw(OLEDDisplay *d)
         }
     text(d, 3, 71, action);
     right(d, 71, back);
+}
+void draw(OLEDDisplay *d)
+{
+    drawPage(d);
+    const auto elapsed = Time::getMillisMonotonic() - noticeAt;
+    if (!noticeAt || elapsed >= 1800)
+        return;
+    const int y = reduced ? 2 : 2 - std::max(0, 100 - int(std::min<uint64_t>(elapsed, 1800 - elapsed))) * 12 / 100;
+    d->setColor(BLACK);
+    d->fillRect(0, 0, 160, 12);
+    d->setColor(WHITE);
+    center(d, y, "New message");
 }
 } // namespace T1Dashboard
 #endif

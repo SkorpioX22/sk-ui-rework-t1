@@ -951,7 +951,11 @@ void Screen::setup()
 #endif
         {
             const char *region = myRegion ? myRegion->name : nullptr;
+#ifdef HELTEC_MESH_NODE_T1
+            T1Dashboard::boot(display, region);
+#else
             graphics::UIRenderer::drawBootIconScreen(region, display, state, x, y);
+#endif
         }
     };
     ui->setFrames(alertFrames, 1);
@@ -992,6 +996,9 @@ void Screen::setup()
     updateUiFrame(ui);
 #ifndef USE_EINK
     updateUiFrame(ui); // Some SSD1306 clones drop the first draw, so run twice
+#endif
+#ifdef HELTEC_MESH_NODE_T1
+    logo_timeout = 1000;
 #endif
     serialSinceMsec = millis();
 
@@ -1309,7 +1316,11 @@ int32_t Screen::runOnce()
 #endif
 
 #ifdef HELTEC_MESH_NODE_T1
-    if (onDashboard() && T1Dashboard::live() && !isOverlayBannerShowing())
+    if (!showingBootScreen)
+        T1Dashboard::endBoot();
+    if (showingBootScreen || (onDashboard() && !isOverlayBannerShowing() && T1Dashboard::animating()))
+        desiredFramerate = 30;
+    else if (onDashboard() && T1Dashboard::live() && !isOverlayBannerShowing())
         desiredFramerate = COMPASS_ACTIVE_FRAMERATE;
 #endif
     if (targetFramerate != desiredFramerate && ui->getUiState()->frameState == FIXED) {
@@ -1351,6 +1362,13 @@ int32_t Screen::runOnce()
     // soon, otherwise just 1 fps (to save CPU) We also ask to be called twice
     // as fast as we really need so that any rounding errors still result with
     // the correct framerate
+#ifdef HELTEC_MESH_NODE_T1
+    if (targetFramerate == 30 && (showingBootScreen || onDashboard())) {
+        // OSThread schedules from completion, while OLEDDisplayUi times from frame start.
+        const uint32_t spent = millis() - uint32_t(ui->getUiState()->lastUpdate);
+        return spent < 33 ? 33 - spent : 1;
+    }
+#endif
     return (1000 / targetFramerate);
 }
 
@@ -1723,6 +1741,12 @@ void Screen::setFrames(FrameFocus focus)
         break;
 
     case FOCUS_PRESERVE:
+#ifdef HELTEC_MESH_NODE_T1
+        if (originalPosition == previousFramesetInfo.positions.home) {
+            ui->switchToFrame(fsi.positions.home);
+            break;
+        }
+#endif
         if (previousFramesetInfo.positions.waypoint == 255 && fsi.positions.waypoint != 255) {
             const uint8_t target = originalPosition >= fsi.positions.waypoint ? originalPosition + 1 : originalPosition;
             ui->switchToFrame(target);
